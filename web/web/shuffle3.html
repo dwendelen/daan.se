@@ -1,0 +1,163 @@
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+    body { font-family: sans-serif; text-align: center; }
+    #grid { display: inline-grid; grid-auto-columns: 70px; gap: 15px; margin: 20px; }
+    .stack { width: 70px; height: 100px; display: flex; align-items: center; justify-content: center; font-size: 2.5em; border: 2px solid black; border-radius: 6px; box-sizing: border-box; }
+    .stack.on { background: black; }
+    #status { font-size: 2em; min-height: 1.3em; }
+</style>
+</head>
+<body>
+Card time (ms) <input id="speed" type="text" value="600" size="5">
+Collect time (s) <input id="pause" type="text" value="10" size="3">
+<button onclick="start()">Start</button><br>
+<div id="status"></div>
+<div id="grid"></div>
+<script>
+    // 3 rounds of 5 stacks. Layout: 3 stacks on the top row, 1 bottom left, 1 bottom right.
+    // Stacks are numbered in reverse collect order:
+    //   0 bottom left, 1 top left, 2 top middle, 3 top right, 4 bottom right.
+    // Dealing: the top card of the face-down deck goes face down on top of a stack.
+    // Collecting: counter-clockwise from the bottom right. Pick up stack 4, put it on top of 3,
+    // pick that up, ... all the way to stack 0. So stack 4 ends up on top of the deck.
+    // The same stack is never used twice in a row.
+    const CARDS = 52;
+    const STACKS = 5;
+    const ROUNDS = 3;
+    // [column, row] per stack.
+    const LAYOUT = [[1, 2], [1, 1], [2, 1], [3, 1], [3, 2]];
+
+    let grid = document.getElementById("grid");
+    let status = document.getElementById("status");
+    let cells = [];
+    let timers = [];
+
+    for (let i = 0; i < STACKS; i++) {
+        let c = document.createElement("div");
+        c.className = "stack";
+        c.style.gridColumn = LAYOUT[i][0];
+        c.style.gridRow = LAYOUT[i][1];
+        grid.appendChild(c);
+        cells.push(c);
+    }
+
+    // Every card gets its own slot: a combination of one stack per round (125 slots for 52 cards).
+    // Slot k uses stack digit(k, r) in round r. Running the rounds on one dummy card per slot gives
+    // slotOrder: the order the slots end up in.
+    const SLOTS = STACKS ** ROUNDS;
+    const digit = (k, r) => Math.floor(k / STACKS ** r) % STACKS;
+    let slotOrder = [...Array(SLOTS).keys()];
+    for (let r = 0; r < ROUNDS; r++) {
+        slotOrder = simulate(slotOrder, slotOrder.map(k => digit(k, r)));
+    }
+
+    // Returns one array per round: the stack for each card dealt in that round.
+    function plan() {
+        while (true) {
+            // Random target: card at initial position i (0 = top) ends at final position target[i].
+            let target = [...Array(CARDS).keys()];
+            for (let i = CARDS - 1; i > 0; i--) {
+                let j = Math.floor(Math.random() * (i + 1));
+                [target[i], target[j]] = [target[j], target[i]];
+            }
+            // Final position p uses the slot at slotOrder[used[p]]. Any increasing choice of 52 of the
+            // 125 slots gives exactly the same final order; only the stacks used on the way change.
+            // Start evenly spread, then move single positions by one slot to remove repeats.
+            for (let attempt = 0; attempt < 20; attempt++) {
+                let used = [...Array(CARDS).keys()].map(p => Math.floor(p * SLOTS / CARDS));
+                let best = repeats(play(target, used));
+                for (let step = 0; step < 20000 && best > 0; step++) {
+                    let p = Math.floor(Math.random() * CARDS);
+                    let v = used[p] + (Math.random() < 0.5 ? -1 : 1);
+                    let low = p > 0 ? used[p - 1] : -1;
+                    let high = p < CARDS - 1 ? used[p + 1] : SLOTS;
+                    if (v <= low || v >= high) continue;
+                    let old = used[p];
+                    used[p] = v;
+                    let r = repeats(play(target, used));
+                    if (r <= best) best = r;
+                    else used[p] = old;
+                }
+                if (best === 0) return play(target, used);
+            }
+            // Never seen in testing: try again with a new random order.
+        }
+    }
+
+    // Plays the rounds with the real cards: each round follows the deck as it is after the previous one.
+    function play(target, used) {
+        let slotOf = target.map(p => slotOrder[used[p]]);
+        let rounds = [];
+        let deck = [...Array(CARDS).keys()];
+        for (let r = 0; r < ROUNDS; r++) {
+            let stacks = deck.map(i => digit(slotOf[i], r));
+            rounds.push(stacks);
+            deck = simulate(deck, stacks);
+        }
+        return rounds;
+    }
+
+    // Number of times a card goes on the same stack as the card before it.
+    function repeats(rounds) {
+        let n = 0;
+        rounds.forEach(stacks => stacks.forEach((s, i) => { if (i > 0 && s === stacks[i - 1]) n++; }));
+        return n;
+    }
+
+    // Deck top→bottom, stack per dealt card → deck top→bottom after collecting.
+    function simulate(deck, stacks) {
+        let piles = [...Array(STACKS)].map(() => []);
+        deck.forEach((card, n) => piles[stacks[n]].unshift(card));
+        return piles.reverse().flat();
+    }
+
+    // Highlights stack s (-1: none). With numbered, each stack shows its place in the
+    // collect order: 1 is picked up first (bottom right), 5 last (bottom left).
+    function show(s, numbered = false) {
+        cells.forEach((c, i) => {
+            c.classList.toggle("on", i === s);
+            c.textContent = numbered ? STACKS - i : "";
+        });
+    }
+
+    function at(time, f) {
+        timers.push(setTimeout(f, time));
+    }
+
+    function stop() {
+        timers.forEach(clearTimeout);
+        timers = [];
+        show(-1);
+    }
+
+    function start() {
+        stop();
+        let speed = Number.parseFloat(document.getElementById("speed").value);
+        let pause = Number.parseFloat(document.getElementById("pause").value);
+        let rounds = plan();
+        let t = 0;
+        let countdown = (text, seconds, numbered) => {
+            for (let s = Math.ceil(seconds); s > 0; s--) {
+                at(t, () => { show(-1, numbered); status.textContent = text + s; });
+                t += 1000 * seconds / Math.ceil(seconds);
+            }
+        };
+        rounds.forEach((round, r) => {
+            if (r === 0) countdown("Start in ", 3, false);
+            else countdown("Collect… ", pause, true);
+            round.forEach((stack, n) => {
+                let label = "Round " + (r + 1) + ": " + (n + 1) + "/" + CARDS;
+                at(t, () => { show(-1); status.textContent = label; });
+                at(t + 100, () => show(stack));
+                t += speed;
+            });
+        });
+        countdown("Collect… ", pause, true);
+        at(t, () => { show(-1); status.textContent = "Shuffled!"; });
+    }
+</script>
+</body>
+</html>
